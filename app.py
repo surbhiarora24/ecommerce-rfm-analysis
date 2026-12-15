@@ -2,12 +2,11 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
-import plotly.graph_objects as go
 
-st.set_page_config(page_title="Quant Customer & Risk Suite", layout="wide")
+st.set_page_config(page_title="Customer Valuation & Risk Analytics", layout="wide")
 
 @st.cache_data
-def load_all_data():
+def load_data():
     rfm = pd.read_csv("data/rfm_segmented.csv")
     monthly = pd.read_csv("data/monthly_trends.csv")
     cohort = pd.read_csv("data/cohort_retention.csv", index_col=0)
@@ -15,164 +14,172 @@ def load_all_data():
     leak_skus = pd.read_csv("data/top_cancelled_skus.csv")
     return rfm, monthly, cohort, leak_country, leak_skus
 
-rfm, monthly, cohort, leak_country, leak_skus = load_all_data()
+rfm, monthly, cohort, leak_country, leak_skus = load_data()
 
-# Sidebar Global Filters
-st.sidebar.header("Portfolio Filters")
+# Sidebar filters
+st.sidebar.header("Filters")
 countries = sorted(rfm["Country"].unique())
 default_country = ["United Kingdom"] if "United Kingdom" in countries else [countries[0]]
-selected_countries = st.sidebar.multiselect("Select Market (Country)", options=countries, default=default_country)
+selected_countries = st.sidebar.multiselect("Country", options=countries, default=default_country)
 
 segments = sorted(rfm["Segment"].unique())
-selected_segments = st.sidebar.multiselect("Select Cohort Segment", options=segments, default=segments)
+selected_segments = st.sidebar.multiselect("Customer Segment", options=segments, default=segments)
+
+if not selected_countries or not selected_segments:
+    st.warning("Select at least one country and one segment from the sidebar to view metrics.")
+    st.stop()
 
 filtered_rfm = rfm[
     (rfm["Country"].isin(selected_countries)) &
     (rfm["Segment"].isin(selected_segments))
 ]
-filtered_monthly = monthly[monthly["Country"].isin(selected_countries)].groupby("InvoiceMonth", as_index=False).sum(numeric_only=True)
 filtered_leak = leak_country[leak_country["Country"].isin(selected_countries)]
 
-# Header
-st.title("Quantitative Customer Valuation, Risk & Revenue Leakage Suite")
-st.caption("BG/NBD + Gamma-Gamma Probabilistic CLV | 5,000-Run Monte Carlo Stress Testing | Operational Refund Leakage")
+st.title("Customer Valuation, Risk & Revenue Leakage Dashboard")
+st.caption("BG/NBD & Gamma-Gamma CLV | Monte Carlo Revenue Simulation | Order Cancellation Audit")
 
-# Concentration Risk Calculation
-if not filtered_rfm.empty:
-    sorted_clv = filtered_rfm.sort_values(by="Prob_CLV_6M", ascending=False)
-    top_15_count = max(1, int(len(sorted_clv) * 0.15))
-    top_15_share = (sorted_clv.head(top_15_count)["Prob_CLV_6M"].sum() / max(sorted_clv["Prob_CLV_6M"].sum(), 1)) * 100
-    champ_6m = filtered_rfm[filtered_rfm["Segment"] == "Champions"]["Prob_CLV_6M"].sum()
-    st.warning(f"**Concentration Risk Alert:** Top **15%** of buyers account for **{top_15_share:.1f}%** of projected 6-month revenue. Champions segment projected 6M cash inflow: **${champ_6m:,.0f}**.")
+# Top 15% concentration check
+sorted_clv = filtered_rfm.sort_values(by="Prob_CLV_6M", ascending=False)
+top_15_n = max(1, int(len(sorted_clv) * 0.15))
+total_proj_clv = max(sorted_clv["Prob_CLV_6M"].sum(), 1.0)
+top_15_share = (sorted_clv.head(top_15_n)["Prob_CLV_6M"].sum() / total_proj_clv) * 100
+champ_6m = filtered_rfm[filtered_rfm["Segment"] == "Champions"]["Prob_CLV_6M"].sum()
 
-# Top KPI Row
+st.info(
+    f"Top 15% of customers drive {top_15_share:.1f}% of projected 6-month revenue. "
+    f"Champions segment projected 6M inflow: ${champ_6m:,.0f}."
+)
+
+# Summary metrics
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric("Active Customers", f"{filtered_rfm['CustomerID'].nunique():,}")
-k2.metric("Historical Net Rev", f"${filtered_rfm['Monetary'].sum():,.0f}")
+k2.metric("Historical Net Revenue", f"${filtered_rfm['Monetary'].sum():,.0f}")
 k3.metric("Projected 6M CLV", f"${filtered_rfm['Prob_CLV_6M'].sum():,.0f}")
 k4.metric("Avg P(Alive)", f"{filtered_rfm['P_Alive'].mean():.1f}%")
+
 total_leak_loss = filtered_leak["CancelledLoss"].sum()
-k5.metric("Cancelled Leakage", f"${total_leak_loss:,.0f}", delta=f"-{filtered_leak['LeakageRatePct'].mean():.1f}% Gross", delta_color="inverse")
+gross_rev = max(filtered_leak["GrossRevenue"].sum(), 1.0)
+leak_pct = (total_leak_loss / gross_rev) * 100
+k5.metric("Cancelled Order Loss", f"${total_leak_loss:,.0f}", delta=f"-{leak_pct:.1f}% of gross", delta_color="inverse")
 
 st.divider()
 
-# 4 Tabs
 tab1, tab2, tab3, tab4 = st.tabs([
-    "🔮 Probabilistic CLV (BG/NBD)",
-    "🎲 Monte Carlo Risk Simulation",
-    "🚨 Revenue Leakage & Returns",
-    "📈 Cohort Retention & Export"
+    "Probabilistic CLV",
+    "Monte Carlo Simulation",
+    "Revenue Leakage",
+    "Cohort Retention & Data"
 ])
 
-# TAB 1: BG/NBD + Gamma-Gamma CLV
 with tab1:
     c1, c2 = st.columns(2)
     with c1:
         seg_clv = filtered_rfm.groupby("Segment", as_index=False).agg(
             Customers=("CustomerID", "count"),
             Historical_Rev=("Monetary", "sum"),
-            Projected_6M_CLV=("Prob_CLV_6M", "sum"),
-            Avg_P_Alive=("P_Alive", "mean")
+            Projected_6M_CLV=("Prob_CLV_6M", "sum")
         )
         fig_clv = px.bar(
             seg_clv, x="Segment", y=["Historical_Rev", "Projected_6M_CLV"],
-            barmode="group", title="Historical Revenue vs. 6-Month Projected CLV ($)",
+            barmode="group", title="Historical Revenue vs 6-Month Projected CLV ($)",
             template="plotly_dark"
         )
-        st.plotly_chart(fig_clv, use_container_width=True)
+        st.plotly_chart(fig_clv, width="stretch")
 
     with c2:
         fig_alive = px.scatter(
             filtered_rfm, x="Recency", y="P_Alive", color="Segment",
             size="Prob_CLV_6M", hover_data=["CustomerID", "Exp_Purchases_6M", "Prob_CLV_6M"],
-            title="Customer Survival Probability P(Alive) vs. Recency Days",
+            title="P(Alive) Probability vs Days Since Last Order",
             template="plotly_dark"
         )
-        st.plotly_chart(fig_alive, use_container_width=True)
+        st.plotly_chart(fig_alive, width="stretch")
 
-# TAB 2: Monte Carlo Revenue Stress Testing
 with tab2:
-    st.subheader("12-Month Forward Revenue Monte Carlo Simulation (5,000 Runs)")
-    col_ctrl1, col_ctrl2 = st.columns(2)
-    ret_shock = col_ctrl1.slider("Retention Rate Stress Shock (%)", min_value=-15.0, max_value=15.0, value=0.0, step=1.0)
-    aov_vol = col_ctrl2.slider("Order Value Volatility (% Std Dev)", min_value=5.0, max_value=30.0, value=12.0, step=1.0)
+    st.subheader("12-Month Revenue Stress Test (5,000 Runs)")
+    col1, col2 = st.columns(2)
+    ret_shock = col1.slider("Retention Shock (%)", min_value=-15.0, max_value=15.0, value=0.0, step=1.0)
+    aov_vol = col2.slider("Order Value Volatility (%)", min_value=5.0, max_value=30.0, value=12.0, step=1.0)
 
-    # Base metrics from filtered data
-    base_customers = max(1, filtered_rfm["CustomerID"].nunique())
-    base_aov = max(10.0, filtered_rfm["Exp_AOV"].mean())
-    base_monthly_freq = max(0.05, filtered_rfm["Exp_Purchases_6M"].mean() / 6.0)
-    base_retention = np.clip(0.32 + (ret_shock / 100.0), 0.05, 0.95)
+    # Pull baseline retention directly from cohort matrix and scale by active segment P(Alive)
+    hist_m1_ret = cohort.iloc[:, 1].dropna().mean() / 100.0 if cohort.shape[1] > 1 else 0.30
+    seg_ratio = filtered_rfm["P_Alive"].mean() / max(rfm["P_Alive"].mean(), 1.0)
+    baseline_ret = np.clip(hist_m1_ret * seg_ratio, 0.05, 0.95)
+    sim_retention = np.clip(baseline_ret + (ret_shock / 100.0), 0.05, 0.95)
 
-    # Run 5,000 simulations
+    # Active-buyer monthly order rate (decoupled from P_Alive to avoid double-counting churn)
+    avg_p_alive = max(filtered_rfm["P_Alive"].mean() / 100.0, 0.05)
+    active_monthly_rate = (filtered_rfm["Exp_Purchases_6M"].mean() / avg_p_alive) / 6.0
+    base_customers = filtered_rfm["CustomerID"].nunique()
+    base_aov = filtered_rfm["Exp_AOV"].mean()
+
     np.random.seed(42)
     n_sims = 5000
     sim_revenues = np.zeros(n_sims)
 
     for m in range(1, 13):
-        active_factor = (base_retention ** (m / 3.0))
-        monthly_orders = np.random.normal(loc=base_customers * base_monthly_freq * active_factor, scale=base_customers * 0.03, size=n_sims)
-        monthly_orders = np.maximum(monthly_orders, 0)
-        sim_aov = np.random.normal(loc=base_aov, scale=base_aov * (aov_vol / 100.0), size=n_sims)
-        sim_revenues += monthly_orders * np.maximum(sim_aov, 1)
+        survival_curve = sim_retention ** (m / 3.0)
+        expected_orders = base_customers * active_monthly_rate * survival_curve
+        monthly_orders = np.maximum(np.random.normal(loc=expected_orders, scale=max(expected_orders * 0.08, 1.0), size=n_sims), 0)
+        sim_aov = np.maximum(np.random.normal(loc=base_aov, scale=base_aov * (aov_vol / 100.0), size=n_sims), 1.0)
+        sim_revenues += monthly_orders * sim_aov
 
     p5, p50, p95 = np.percentile(sim_revenues, [5, 50, 95])
 
+    st.caption(f"Data-driven baseline Month-1 retention: {baseline_ret*100:.1f}% | Simulated retention: {sim_retention*100:.1f}%")
     m1, m2, m3 = st.columns(3)
-    m1.metric("Worst-Case (5th Percentile)", f"${p5:,.0f}")
-    m2.metric("Expected Median (50th Percentile)", f"${p50:,.0f}")
-    m3.metric("Best-Case (95th Percentile)", f"${p95:,.0f}")
+    m1.metric("Downside (5% VaR)", f"${p5:,.0f}")
+    m2.metric("Expected Median", f"${p50:,.0f}")
+    m3.metric("Upside (95th Percentile)", f"${p95:,.0f}")
 
     fig_mc = px.histogram(
         x=sim_revenues, nbins=60,
-        title=f"Distribution of Simulated 12-Month Revenue (Retention Shock: {ret_shock:+.0f}%)",
-        labels={"x": "Projected 12-Month Revenue ($)", "y": "Simulation Frequency"},
+        title=f"12-Month Revenue Distribution (Retention Shock: {ret_shock:+.0f}%)",
+        labels={"x": "Projected 12-Month Revenue ($)", "y": "Simulations"},
         template="plotly_dark"
     )
     fig_mc.add_vline(x=p5, line_dash="dash", line_color="red", annotation_text="5% VaR")
     fig_mc.add_vline(x=p50, line_dash="solid", line_color="green", annotation_text="Median")
     fig_mc.add_vline(x=p95, line_dash="dash", line_color="cyan", annotation_text="95% Upside")
-    st.plotly_chart(fig_mc, use_container_width=True)
+    st.plotly_chart(fig_mc, width="stretch")
 
-# TAB 3: Cancelled Orders & Revenue Leakage
 with tab3:
-    st.subheader("Operational Return Risk & Margin Leakage Audit")
+    st.subheader("Cancelled Orders & Gross-to-Net Leakage")
     l1, l2 = st.columns(2)
     with l1:
-        top_countries_leak = leak_country.head(10)
         fig_leak_c = px.bar(
-            top_countries_leak, x="Country", y=["NetRevenue", "CancelledLoss"],
-            barmode="stack", title="Top 10 Markets: Net Revenue vs. Cancelled Leakage ($)",
+            filtered_leak.head(10), x="Country", y=["NetRevenue", "CancelledLoss"],
+            barmode="stack", title="Selected Markets: Net Revenue vs Cancelled Loss ($)",
             template="plotly_dark"
         )
-        st.plotly_chart(fig_leak_c, use_container_width=True)
+        st.plotly_chart(fig_leak_c, width="stretch")
 
     with l2:
         fig_sku = px.bar(
             leak_skus.head(10), x="RevenueLost", y="Description", orientation="h",
-            title="Top 10 High-Leakage Products (Cancelled Orders)",
+            title="Top 10 Cancelled Products (Global Dataset)",
             template="plotly_dark"
         )
         fig_sku.update_layout(yaxis=dict(autorange="reversed"))
-        st.plotly_chart(fig_sku, use_container_width=True)
+        st.plotly_chart(fig_sku, width="stretch")
 
-    st.dataframe(leak_country, use_container_width=True)
+    st.dataframe(filtered_leak, width="stretch")
 
-# TAB 4: Cohort Heatmap & Data Export
 with tab4:
-    st.subheader("Monthly Cohort Retention Heatmap (%)")
+    st.subheader("Monthly Cohort Retention (%)")
     cohort_display = cohort.iloc[-12:, :12]
     fig_heat = px.imshow(
         cohort_display, text_auto=".0f", aspect="auto",
         color_continuous_scale="Blues",
-        labels=dict(x="Months Since First Purchase", y="Acquisition Cohort", color="Retention %")
+        labels=dict(x="Months Since First Purchase", y="Cohort Month", color="Retention %")
     )
-    st.plotly_chart(fig_heat, use_container_width=True)
+    st.plotly_chart(fig_heat, width="stretch")
 
-    st.subheader("Customer Valuation & Risk Export Table")
+    st.subheader("Customer Valuation Table")
+    display_cols = ["CustomerID", "Country", "Segment", "P_Alive", "Exp_Purchases_6M", "Exp_AOV", "Prob_CLV_6M", "Monetary"]
     st.dataframe(
-        filtered_rfm[["CustomerID", "Country", "Segment", "P_Alive", "Exp_Purchases_6M", "Exp_AOV", "Prob_CLV_6M", "Monetary"]]
-        .sort_values(by="Prob_CLV_6M", ascending=False),
-        use_container_width=True
+        filtered_rfm[display_cols].sort_values(by="Prob_CLV_6M", ascending=False),
+        width="stretch"
     )
     csv_data = filtered_rfm.to_csv(index=False).encode("utf-8")
-    st.download_button("Download Quant CLV & Risk Report (CSV)", data=csv_data, file_name="quant_clv_risk_report.csv", mime="text/csv")
+    st.download_button("Export Filtered Data (CSV)", data=csv_data, file_name="customer_valuation_export.csv", mime="text/csv")
