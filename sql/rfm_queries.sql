@@ -37,3 +37,24 @@ SELECT
 FROM rfm_segmented
 GROUP BY Segment
 ORDER BY Total_Revenue DESC;
+
+-- Revenue Leakage & Cancellation Rate by Country
+WITH order_summary AS (
+    SELECT
+        Country,
+        InvoiceNo,
+        SUM(ABS(Quantity * UnitPrice)) AS gross_value,
+        MAX(CASE WHEN InvoiceNo LIKE 'C%' THEN 1 ELSE 0 END) AS is_cancelled
+    FROM retail_transactions
+    GROUP BY Country, InvoiceNo
+)
+SELECT
+    Country,
+    COUNT(InvoiceNo) AS total_orders,
+    SUM(is_cancelled) AS cancelled_orders,
+    ROUND(SUM(gross_value), 2) AS gross_revenue,
+    ROUND(SUM(CASE WHEN is_cancelled = 1 THEN gross_value ELSE 0 END), 2) AS cancelled_loss,
+    ROUND(100.0 * SUM(CASE WHEN is_cancelled = 1 THEN gross_value ELSE 0 END) / NULLIF(SUM(gross_value), 0), 2) AS leakage_rate_pct
+FROM order_summary
+GROUP BY Country
+ORDER BY cancelled_loss DESC;
